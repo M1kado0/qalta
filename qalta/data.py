@@ -1,4 +1,4 @@
-"""Read utterances from the Opus shards and group them into batches by padded duration."""
+"""Read utterances from the audio shards and group them into batches by padded duration."""
 
 import io
 import mmap
@@ -9,6 +9,7 @@ import av
 import numpy as np
 import pyarrow.parquet as pq
 import sentencepiece as spm
+import soundfile as sf
 import torch
 
 RATE = 16000
@@ -16,6 +17,13 @@ MIN_SECONDS, MAX_SECONDS = 0.5, 25.0
 
 
 def decode(blob):
+    """Audio bytes to 16 kHz mono float32."""
+    try:  # the shards hold 16 kHz FLAC or WAV, which libsndfile reads many times faster than FFmpeg
+        audio, rate = sf.read(io.BytesIO(blob), dtype="float32")
+        if rate == RATE and audio.ndim == 1:
+            return audio
+    except sf.LibsndfileError:
+        pass
     with av.open(io.BytesIO(blob)) as source:
         resampler = av.AudioResampler(format="flt", layout="mono", rate=RATE)
         chunks = []

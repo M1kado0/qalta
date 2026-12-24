@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = '''import base64, importlib.util, io, os, pathlib, subprocess, sys, tarfile, tempfile, time
 import torch
 
-for module, package in (("av", "av"), ("sentencepiece", "sentencepiece")):
+for module, package in (("av", "av"), ("sentencepiece", "sentencepiece"), ("soundfile", "soundfile")):
     if importlib.util.find_spec(module) is None:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", package], check=True)
 

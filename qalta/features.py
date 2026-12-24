@@ -4,6 +4,7 @@ import numpy as np
 import torch
 
 RATE, WINDOW, HOP, FFT, MELS = 16000, 400, 160, 512, 80
+FLOOR = 1.1920929e-07  # audio stays in [-1, 1], the range of the icefall fbank the model recipe was tuned on
 
 
 def mel_filters():
@@ -28,6 +29,6 @@ class LogMel(torch.nn.Module):
         frames = audio.unfold(1, WINDOW, HOP)
         frames = frames - frames.mean(-1, keepdim=True)
         frames = torch.cat([frames[..., :1] * 0.03, frames[..., 1:] - 0.97 * frames[..., :-1]], -1)
-        power = torch.fft.rfft(frames * self.window * 32768.0, n=FFT).abs().square()
-        mel = torch.matmul(power, self.filters.t()).clamp(min=1.0).log()
+        power = torch.fft.rfft(frames * self.window, n=FFT).abs().square()
+        mel = torch.matmul(power, self.filters.t()).clamp(min=FLOOR).log()
         return mel, (samples - WINDOW) // HOP + 1

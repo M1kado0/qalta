@@ -1,4 +1,4 @@
-"""Pack KSC2 and KazMedSpeech into Opus shards with one index and a BPE tokenizer.
+"""Pack KSC2 and KazMedSpeech into FLAC shards with one index and a BPE tokenizer.
 
 KSC2 is read straight from the downloaded .tar.gz parts, so nothing is unpacked to disk
 and the run may start before the last part has arrived.
@@ -17,10 +17,12 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import sentencepiece as spm
+import soundfile as sf
 
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from qalta.data import decode  # noqa: E402
 from qalta.text import normalize  # noqa: E402
 
 RATE = 16000
@@ -53,24 +55,15 @@ class Parts(io.RawIOBase):
 
 
 def encode(job):
-    key, data, bitrate = job
-    with av.open(io.BytesIO(data)) as source:
-        resampler = av.AudioResampler(format="flt", layout="mono", rate=RATE)
-        chunks = []
-        for frame in source.decode(audio=0):
-            chunks += [f.to_ndarray().reshape(-1) for f in resampler.resample(frame)]
-        chunks += [f.to_ndarray().reshape(-1) for f in resampler.resample(None)]
-    audio = np.concatenate(chunks)
-    if bitrate is None:  # evaluation audio stays as published
-        return key, data, len(audio) / RATE
+    """16 kHz mono FLAC or WAV passes through untouched; everything else becomes FLAC."""
+    key, data, lossless = job
+    info = sf.info(io.BytesIO(data))
+    ready = info.samplerate == RATE and info.channels == 1 and 0 < info.frames < 1 << 40
+    if ready and (info.format == "FLAC" or not lossless):
+        return key, data, info.frames / RATE
+    audio = decode(data)
     out = io.BytesIO()
-    with av.open(out, "w", format="ogg") as sink:
-        stream = sink.add_stream("libopus", rate=RATE, layout="mono")
-        stream.bit_rate = bitrate
-        frame = av.AudioFrame.from_ndarray(audio[None], format="flt", layout="mono")
-        frame.sample_rate = RATE
-        for packet in [*stream.encode(frame), *stream.encode(None)]:
-            sink.mux(packet)
+    sf.write(out, np.clip(audio, -1.0, 1.0), RATE, format="FLAC", subtype="PCM_16")
     return key, out.getvalue(), len(audio) / RATE
 
 
@@ -90,7 +83,7 @@ class Shards:
         self.size += len(data)
 
 
-def jobs_from_kazmed(folder, meta, bitrate):
+def jobs_from_kazmed(folder, meta):
     for path in sorted((folder / "recorded").glob("*.parquet")):
         split = path.name.split("-")[0]
         for batch in pq.ParquetFile(path).iter_batches(batch_size=64):
@@ -98,10 +91,10 @@ def jobs_from_kazmed(folder, meta, bitrate):
                 key = f"kazmed/{split}/{len(meta)}"
                 meta[key] = (row["transcription"], split, "kazmed",
                              bool(row["is_code_switched_russian"]), row["dominant_language"])
-                yield key, row["audio"]["bytes"], bitrate if split == "train" else None
+                yield key, row["audio"]["bytes"], split == "train"  # evaluation audio stays as published
 
 
-def jobs_from_ksc2(folder, texts, bitrate, limit):
+def jobs_from_ksc2(folder, texts, limit):
     count = 0
     with tarfile.open(fileobj=io.BufferedReader(Parts(folder), 1 << 22), mode="r|gz") as tar:
         for member in tar:
@@ -111,8 +104,7 @@ def jobs_from_ksc2(folder, texts, bitrate, limit):
             if suffix == "txt":
                 texts[stem] = tar.extractfile(member).read().decode("utf-8", "replace")
             elif suffix in ("flac", "wav"):
-                train = stem.split("/")[1] == "Train"
-                yield stem, tar.extractfile(member).read(), bitrate if train else None
+                yield stem, tar.extractfile(member).read(), stem.split("/")[1] == "Train"
                 count += 1
                 if limit and count >= limit:
                     return
@@ -126,7 +118,7 @@ def run(pool, jobs, shards, label):
         nonlocal done
         try:
             shards.add(*pending.popleft().get())
-        except av.error.FFmpegError as error:
+        except (av.error.FFmpegError, sf.LibsndfileError) as error:
             print(f"skipped a broken file: {error}", flush=True)
         done += 1
         if done % 20000 == 0:
@@ -145,7 +137,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--raw", type=Path, default=Path("data/raw"))
     parser.add_argument("--out", type=Path, default=Path("data/shards"))
-    parser.add_argument("--bitrate", type=int, required=True)
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--limit", type=int, default=0, help="KSC2 files, for a smoke test")
     parser.add_argument("--skip-kazmed", action="store_true")
@@ -155,8 +146,8 @@ def main():
     shards, meta, texts = Shards(args.out), {}, {}
     with Pool(args.workers) as pool:
         if not args.skip_kazmed:
-            run(pool, jobs_from_kazmed(args.raw / "kazmed", meta, args.bitrate), shards, "kazmed")
-        run(pool, jobs_from_ksc2(args.raw / "ksc2", texts, args.bitrate, args.limit), shards, "ksc2")
+            run(pool, jobs_from_kazmed(args.raw / "kazmed", meta), shards, "kazmed")
+        run(pool, jobs_from_ksc2(args.raw / "ksc2", texts, args.limit), shards, "ksc2")
     shards.file.close()
 
     rows, missing = [], 0
