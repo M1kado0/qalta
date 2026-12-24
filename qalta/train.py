@@ -22,18 +22,22 @@ from .text import wer
 
 def spec_augment(features, lens):
     """Two frequency masks and time masks over about 15% of each utterance, filled with its mean."""
-    out = features.clone()
-    for i, n in enumerate(lens.tolist()):
-        fill = features[i, :n].mean()
+    count, frames, bins = features.shape
+    freq = torch.zeros(count, bins, dtype=torch.bool)
+    time_ = torch.zeros(count, frames, dtype=torch.bool)
+    for i, n in enumerate(lens.tolist()):  # masks are drawn on the CPU and applied in one GPU operation
         for _ in range(2):
             width = random.randint(0, 20)
-            low = random.randint(0, 80 - width)
-            out[i, :n, low:low + width] = fill
+            low = random.randint(0, bins - width)
+            freq[i, low:low + width] = True
         for _ in range(max(1, n // 100)):
             width = random.randint(0, min(30, n // 10))
             start = random.randint(0, n - width)
-            out[i, start:start + width] = fill
-    return out
+            time_[i, start:start + width] = True
+    valid = torch.arange(frames, device=features.device)[None] < lens[:, None]
+    fill = (features * valid[..., None]).sum((1, 2)) / (lens * bins)
+    mask = freq.to(features.device)[:, None, :] | time_.to(features.device)[:, :, None]
+    return torch.where(mask, fill[:, None, None], features)
 
 
 @torch.no_grad()
@@ -100,11 +104,12 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--hours", type=float, default=11.3, help="stop and save after this long")
-    parser.add_argument("--max-seconds", type=float, default=900, help="padded audio per batch per GPU")
+    parser.add_argument("--max-seconds", type=float, default=800, help="padded audio per batch per GPU")
     parser.add_argument("--base-lr", type=float, default=0.045)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--val-minutes", type=float, default=45)
     parser.add_argument("--max-steps", type=int, default=0, help="for smoke tests")
+    parser.add_argument("--repeat", type=int, default=1, help="repeat the training rows, for speed tests")
     args = parser.parse_args()
 
     ddp = "LOCAL_RANK" in os.environ
@@ -134,6 +139,7 @@ def main():
     dev["ksc2-dev"] = random.Random(0).sample(others, min(1000, len(others)))
     dev = {name: items for name, items in dev.items() if items}
 
+    rows = rows * args.repeat
     model = Qalta().to(device)
     logmel = LogMel().to(device)
     log(f"train {len(rows)} utterances, {hours:.0f} h; {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters; "
@@ -154,6 +160,10 @@ def main():
         state = saved["state"]
         log(f"resumed at step {state['step']}, {state['seconds'] / 3600:.0f} audio hours seen")
 
+    dataset = Utterances(corpus, rows, True)
+    model.train()
+    # before the DDP wrapper exists: a backward that bypasses the wrapper breaks its reducer
+    check_memory(model, logmel, dataset, rows, args.max_seconds, log)
     net = model
     if ddp:
         net = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local], find_unused_parameters=True)
@@ -179,9 +189,7 @@ def main():
 
     last_save = last_val = time.time()
     stop = False
-    dataset = Utterances(corpus, rows, True)
     model.train()
-    check_memory(model, logmel, dataset, rows, args.max_seconds, log)
     while not stop:
         plan = batches(rows, args.max_seconds, 1234 + state["epoch"])
         plan = plan[:len(plan) // world * world][rank::world]
@@ -189,8 +197,10 @@ def main():
                                              num_workers=args.workers, pin_memory=True,
                                              persistent_workers=False)
         scheduler.step_epoch(state["epoch"])
-        window_start, window_seconds, losses = time.time(), 0.0, []
+        window_start, window_seconds, window_wait, losses = time.time(), 0.0, 0.0, []
+        ready = time.time()
         for audio, samples, targets, target_lens, index in loader:
+            window_wait += time.time() - ready
             state["step"] += 1
             state["position"] += 1
             scheduler.step_batch(state["step"])
@@ -219,8 +229,8 @@ def main():
                 elapsed = time.time() - window_start
                 log(f"epoch {state['epoch']} step {state['step']} loss/frame {sum(losses) / len(losses):.3f} "
                     f"lr {optimizer.param_groups[0]['lr']:.4f} audio {state['seconds'] / 3600:.0f} h "
-                    f"speed {window_seconds / elapsed:.0f}x real time, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB")
-                window_start, window_seconds, losses = time.time(), 0.0, []
+                    f"speed {window_seconds / elapsed:.0f}x real time, waiting for data {100 * window_wait / elapsed:.0f}%, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB")
+                window_start, window_seconds, window_wait, losses = time.time(), 0.0, 0.0, []
             if state["step"] < 100:  # until then the average is only the latest weights
                 for key, value in model.state_dict().items():
                     average[key].copy_(value)
@@ -235,7 +245,7 @@ def main():
                 if due_val:
                     validate()
                     last_val = time.time()
-                    window_start, window_seconds = time.time(), 0.0
+                    window_start, window_seconds, window_wait = time.time(), 0.0, 0.0
                 if due_save:
                     save()
                     last_save = time.time()
@@ -243,6 +253,7 @@ def main():
                 stop = True
             if stop:
                 break
+            ready = time.time()
         else:
             state["epoch"] += 1
             state["position"] = 0
