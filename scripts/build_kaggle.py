@@ -25,7 +25,7 @@ tarfile.open(fileobj=io.BytesIO(base64.b64decode("%(code)s")), mode="r:gz").extr
 inputs = pathlib.Path("/kaggle/input")
 data = next(inputs.rglob("index.parquet")).parent
 checkpoints = sorted(inputs.rglob("last.pt"))
-assert checkpoints or not %(continues)s, "the attached kernel output has no last.pt"
+assert checkpoints or not %(continues)s, "no last.pt in the attached inputs"
 gpus = torch.cuda.device_count()
 assert gpus, "no GPU in this session"
 # the mounted dataset is read over the network, where random reads are some 30x slower than sequential ones
@@ -68,7 +68,8 @@ def main():
     parser.add_argument("--user", required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--data", required=True, help="dataset slug with the shards")
-    parser.add_argument("--resume-from", help="kernel slug whose output holds last.pt")
+    parser.add_argument("--resume-from", help="slug of a kernel whose successful run left last.pt")
+    parser.add_argument("--resume-data", help="slug of a dataset with last.pt: Kaggle does not attach a failed run")
     parser.add_argument("--hours", type=float, default=11.0)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--extra", default="", help="more arguments for qalta.train")
@@ -81,12 +82,12 @@ def main():
     out = ROOT / "kaggle" / args.name
     out.mkdir(parents=True, exist_ok=True)
     code = base64.b64encode(buffer.getvalue()).decode()
-    (out / "run.py").write_text(SCRIPT % {"code": code, "hours": args.hours, "smoke": args.smoke, "continues": bool(args.resume_from),
+    (out / "run.py").write_text(SCRIPT % {"code": code, "hours": args.hours, "smoke": args.smoke, "continues": bool(args.resume_from or args.resume_data),
                                  "extra": args.extra.split()})
     (out / "kernel-metadata.json").write_text(json.dumps({
         "id": f"{args.user}/{args.name}", "title": args.name, "code_file": "run.py", "language": "python",
         "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
-        "dataset_sources": [args.data], "competition_sources": [],
+        "dataset_sources": [args.data] + ([args.resume_data] if args.resume_data else []), "competition_sources": [],
         "kernel_sources": [args.resume_from] if args.resume_from else [],
     }, indent=2))
     print(f"{out}: {(out / 'run.py').stat().st_size} bytes")
