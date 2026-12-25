@@ -14,7 +14,7 @@ import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
-from .data import Corpus, Utterances, batches, collate
+from .data import Corpus, Utterances, batches, collate, draw_speeds, packed_batches
 from .features import LogMel
 from .model import STREAM_CHUNK, STREAM_LEFT, Eden, Qalta, ScaledAdam
 from .text import wer
@@ -128,12 +128,15 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--hours", type=float, default=11.0, help="stop and save after this long")
-    parser.add_argument("--max-seconds", type=float, default=800, help="padded audio per batch per GPU")
+    parser.add_argument("--max-seconds", type=float, default=800,
+                        help="padded audio per batch per GPU for validation, the memory check and --pack-cap 0")
     parser.add_argument("--base-lr", type=float, default=0.045)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--val-minutes", type=float, default=45)
     parser.add_argument("--max-steps", type=int, default=0, help="for smoke tests")
     parser.add_argument("--repeat", type=int, default=1, help="repeat the training rows, for speed tests")
+    parser.add_argument("--pack-cap", type=float, default=736,
+                        help="training batch per GPU in padded seconds after the speed change; 0 packs by original length")
     args = parser.parse_args()
 
     ddp = "LOCAL_RANK" in os.environ
@@ -233,7 +236,12 @@ def main():
     stop = False
     model.train()
     while not stop:
-        plan = batches(rows, args.max_seconds, 1234 + state["epoch"])
+        if args.pack_cap:  # validation keeps batches() and --max-seconds, so its numbers stay comparable
+            dataset.speeds = draw_speeds(len(rows), 1234 + state["epoch"])
+            plan = packed_batches(rows, dataset.speeds, args.pack_cap, 1234 + state["epoch"])
+            log(f"epoch {state['epoch']}: {len(plan)} batches packed after the speed change, cap {args.pack_cap:g} s")
+        else:
+            plan = batches(rows, args.max_seconds, 1234 + state["epoch"])
         plan = plan[:len(plan) // world * world][rank::world]
         loader = torch.utils.data.DataLoader(dataset, batch_sampler=plan[state["position"]:], collate_fn=collate,
                                              num_workers=args.workers, pin_memory=True,

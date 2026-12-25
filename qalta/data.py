@@ -1,6 +1,7 @@
 """Read utterances from the audio shards and group them into batches by padded duration."""
 
 import io
+import math
 import mmap
 import random
 from pathlib import Path
@@ -67,6 +68,7 @@ class Corpus:
 class Utterances(torch.utils.data.Dataset):
     def __init__(self, corpus, rows, augment):
         self.corpus, self.rows, self.augment = corpus, rows, augment
+        self.speeds = None  # set per epoch when batches are packed after the speed change
 
     def __len__(self):
         return len(self.rows)
@@ -75,7 +77,7 @@ class Utterances(torch.utils.data.Dataset):
         row = self.rows[index]
         audio = self.corpus.audio(row)
         if self.augment:
-            speed = random.choice((0.9, 1.0, 1.1))
+            speed = self.speeds[index] if self.speeds else random.choice((0.9, 1.0, 1.1))
             if speed != 1.0:
                 audio = np.interp(np.arange(0, len(audio) - 1, speed), np.arange(len(audio)), audio)
             audio = audio * 10 ** (random.uniform(-10, 4) / 20)
@@ -87,6 +89,35 @@ def collate(items):
     samples = torch.tensor([len(a) for a in audio])
     padded = torch.nn.utils.rnn.pad_sequence(audio, batch_first=True)
     return (padded, samples, torch.cat(tokens), torch.tensor([len(t) for t in tokens]), list(index))
+
+
+def draw_speeds(count, seed):
+    rng = random.Random(seed)
+    return [rng.choice((0.9, 1.0, 1.1)) for _ in range(count)]
+
+
+def stretched(row, speed):
+    """Samples left after the speed change made in Utterances."""
+    samples = round(row["seconds"] * RATE)
+    return samples if speed == 1 else math.ceil((samples - 1) / speed)
+
+
+def packed_batches(rows, speeds, max_seconds, seed):
+    """Like batches, but by the length the audio has after the speed change, so the cap holds."""
+    rng = random.Random(seed)
+    lengths = [stretched(r, v) for r, v in zip(rows, speeds, strict=True)]
+    order = sorted(range(len(rows)), key=lambda i: lengths[i] * rng.uniform(0.99, 1.01))
+    result, current, longest = [], [], 0
+    for i in order:
+        if current and (len(current) + 1) * max(longest, lengths[i]) > max_seconds * RATE:
+            result.append(current)
+            current, longest = [], 0
+        current.append(i)
+        longest = max(longest, lengths[i])
+    if current:
+        result.append(current)
+    random.Random(seed).shuffle(result)
+    return result
 
 
 def batches(rows, max_seconds, seed):
