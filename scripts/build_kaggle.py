@@ -24,6 +24,7 @@ tarfile.open(fileobj=io.BytesIO(base64.b64decode("%(code)s")), mode="r:gz").extr
 inputs = pathlib.Path("/kaggle/input")
 data = next(inputs.rglob("index.parquet")).parent
 checkpoints = sorted(inputs.rglob("last.pt"))
+assert checkpoints or not %(continues)s, "the attached kernel output has no last.pt"
 gpus = torch.cuda.device_count()
 assert gpus, "no GPU in this session"
 command = [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={gpus}",
@@ -56,7 +57,7 @@ def main():
     parser.add_argument("--name", required=True)
     parser.add_argument("--data", required=True, help="dataset slug with the shards")
     parser.add_argument("--resume-from", help="kernel slug whose output holds last.pt")
-    parser.add_argument("--hours", type=float, default=11.3)
+    parser.add_argument("--hours", type=float, default=11.0)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--extra", default="", help="more arguments for qalta.train")
     args = parser.parse_args()
@@ -68,7 +69,7 @@ def main():
     out = ROOT / "kaggle" / args.name
     out.mkdir(parents=True, exist_ok=True)
     code = base64.b64encode(buffer.getvalue()).decode()
-    (out / "run.py").write_text(SCRIPT % {"code": code, "hours": args.hours, "smoke": args.smoke,
+    (out / "run.py").write_text(SCRIPT % {"code": code, "hours": args.hours, "smoke": args.smoke, "continues": bool(args.resume_from),
                                  "extra": args.extra.split()})
     (out / "kernel-metadata.json").write_text(json.dumps({
         "id": f"{args.user}/{args.name}", "title": args.name, "code_file": "run.py", "language": "python",

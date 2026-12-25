@@ -62,8 +62,8 @@ class Qalta(nn.Module):
             feedforward_dim=(320, 448, 512, 576, 512, 448),
             cnn_module_kernel=(31, 31, 15, 15, 15, 31),
             causal=True,
-            chunk_size=(16, 32, 64),
-            left_context_frames=(64, 128, 256),
+            chunk_size=(16, 32, 64, -1),  # -1 is the whole recording, as in the icefall recipe
+            left_context_frames=(64, 128, 256, -1),
         )
         self.encoder_embed = Conv2dSubsampling(80, dim[0])
         self.ctc_output = nn.Linear(max(dim), VOCAB)
@@ -74,10 +74,10 @@ class Qalta(nn.Module):
         x, lens = self.encoder(x.permute(1, 0, 2), lens, mask)
         return self.ctc_output(x.permute(1, 0, 2)), lens
 
-    def set_streaming(self):
-        """Evaluate with the same chunking as live use."""
-        self.encoder.chunk_size = (STREAM_CHUNK,)
-        self.encoder.left_context_frames = (STREAM_LEFT,)
+    def set_chunks(self, chunk, left):
+        """Fix the chunking for evaluation: the STREAM values for live use, -1, -1 for a whole recording."""
+        self.encoder.chunk_size = (chunk,)
+        self.encoder.left_context_frames = (left,)
 
     def set_batch_count(self, count):
         """icefall schedules dropout and balancers by this (600 s of audio = 1 count)."""

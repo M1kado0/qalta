@@ -16,7 +16,7 @@ import torch.nn.functional as F
 
 from .data import Corpus, Utterances, batches, collate
 from .features import LogMel
-from .model import Eden, Qalta, ScaledAdam
+from .model import STREAM_CHUNK, STREAM_LEFT, Eden, Qalta, ScaledAdam
 from .text import wer
 
 
@@ -41,12 +41,12 @@ def spec_augment(features, lens):
 
 
 @torch.no_grad()
-def evaluate(model, corpus, rows, logmel, device, max_seconds):
-    """Greedy CTC with live-mode chunking."""
+def evaluate(model, corpus, rows, logmel, device, max_seconds, mode):
+    """Greedy CTC, either chunked as in live use or over whole recordings."""
     model.eval()
     encoder = model.encoder
     saved = encoder.chunk_size, encoder.left_context_frames
-    model.set_streaming()
+    model.set_chunks(*((-1, -1) if mode == "whole" else (STREAM_CHUNK, STREAM_LEFT)))
     refs, hyps, switched = [], [], []
     loader = torch.utils.data.DataLoader(Utterances(corpus, rows, False), batch_sampler=batches(rows, max_seconds, 0),
                                          collate_fn=collate, num_workers=2)
@@ -65,14 +65,15 @@ def evaluate(model, corpus, rows, logmel, device, max_seconds):
     return refs, hyps, [i for i, flag in enumerate(switched) if flag]
 
 
-def report(model, corpus, dev, logmel, device, max_seconds):
+def report(model, corpus, dev, logmel, device, max_seconds, modes):
     lines = []
-    for name, rows in dev.items():
-        refs, hyps, mixed = evaluate(model, corpus, rows, logmel, device, max_seconds)
-        lines.append(f"{name} WER {wer(refs, hyps):.1f}")
-        if mixed:
-            lines.append(f"{name} mixed WER {wer([refs[i] for i in mixed], [hyps[i] for i in mixed]):.1f}")
-        lines.append(f"ref: {refs[0][:100]} | hyp: {hyps[0][:100]}")
+    for mode in modes:
+        for name, rows in dev.items():
+            refs, hyps, mixed = evaluate(model, corpus, rows, logmel, device, max_seconds, mode)
+            lines.append(f"{name} {mode} WER {wer(refs, hyps):.1f}")
+            if mixed:
+                lines.append(f"{name} {mode} mixed WER {wer([refs[i] for i in mixed], [hyps[i] for i in mixed]):.1f}")
+            lines.append(f"ref: {refs[0][:100]} | hyp: {hyps[0][:100]}")
     return lines
 
 
@@ -103,7 +104,7 @@ def main():
     parser.add_argument("--data", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
-    parser.add_argument("--hours", type=float, default=11.3, help="stop and save after this long")
+    parser.add_argument("--hours", type=float, default=11.0, help="stop and save after this long")
     parser.add_argument("--max-seconds", type=float, default=800, help="padded audio per batch per GPU")
     parser.add_argument("--base-lr", type=float, default=0.045)
     parser.add_argument("--workers", type=int, default=2)
@@ -136,7 +137,7 @@ def main():
     hours = sum(r["seconds"] for r in rows) / 3600
     dev = {"kazmed-dev": [r for r in corpus.rows if r["split"] == "dev" and r["source"] == "kazmed"]}
     others = [r for r in corpus.rows if r["split"] == "dev" and r["source"] != "kazmed" and r["text"]]
-    dev["ksc2-dev"] = random.Random(0).sample(others, min(1000, len(others)))
+    dev["ksc2-dev"] = random.Random(0).sample(others, min(500, len(others)))
     dev = {name: items for name, items in dev.items() if items}
 
     rows = rows * args.repeat
@@ -150,9 +151,9 @@ def main():
     # and keeping the scale high made every step overflow and be skipped
     scaler = torch.amp.GradScaler("cuda", init_scale=1.0)
     average = {k: v.detach().clone() for k, v in model.state_dict().items()}
-    state = {"epoch": 0, "position": 0, "step": 0, "seconds": 0.0, "best": 1e9}
+    state = {"epoch": 0, "position": 0, "step": 0, "seconds": 0.0, "world": world}
 
-    if args.resume and args.resume.exists():
+    if args.resume:  # a missing file must fail here, not start again from zero
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
@@ -160,6 +161,8 @@ def main():
         scaler.load_state_dict(saved["scaler"])
         average = {k: v.to(device) for k, v in saved["average"].items()}
         state = saved["state"]
+        state["position"] = state["position"] * state.get("world", world) // world  # it counts batches per GPU
+        state["world"] = world
         log(f"resumed at step {state['step']}, {state['seconds'] / 3600:.0f} audio hours seen")
 
     dataset = Utterances(corpus, rows, True)
@@ -170,22 +173,36 @@ def main():
     if ddp:
         net = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local], find_unused_parameters=True)
 
+    def update_average():
+        """Up to step 1000 the average is simply the latest weights."""
+        for key, value in model.state_dict().items():
+            if value.dtype.is_floating_point and state["step"] > 1000:
+                average[key].mul_(0.9).add_(value, alpha=0.1)
+            else:
+                average[key].copy_(value)
+
     def save(name="last.pt"):
         if rank:
             return
+        if state["step"] <= 1000:
+            update_average()
         payload = {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                    "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
                    "average": average, "state": state}
         torch.save(payload, args.out / (name + ".tmp"))
         os.replace(args.out / (name + ".tmp"), args.out / name)
 
-    def validate():
+    def validate(modes=("live",)):
         if rank == 0 and dev:
+            began = time.time()
+            if state["step"] <= 1000:
+                update_average()
             live = {k: v.detach().clone() for k, v in model.state_dict().items()}
             model.load_state_dict(average)
-            for line in report(model, corpus, dev, logmel, device, args.max_seconds):
+            for line in report(model, corpus, dev, logmel, device, args.max_seconds, modes):
                 log(line)
             model.load_state_dict(live)
+            log(f"validation took {(time.time() - began) / 60:.1f} min")
         if ddp:
             dist.barrier()
 
@@ -220,12 +237,8 @@ def main():
             optimizer.zero_grad(set_to_none=True)
             losses.append(loss.item() / max(1, frames))
 
-            if state["step"] % 100 == 0:  # up to step 1000 the average is simply the latest snapshot
-                for key, value in model.state_dict().items():
-                    if value.dtype.is_floating_point and state["step"] > 1000:
-                        average[key].mul_(0.9).add_(value, alpha=0.1)
-                    else:
-                        average[key].copy_(value)
+            if state["step"] % 100 == 0:
+                update_average()
             if state["step"] % 100 == 0 or state["step"] in (1, 10, 25, 50):
                 elapsed = time.time() - window_start
                 log(f"epoch {state['epoch']} step {state['step']} loss/frame {sum(losses) / len(losses):.3f} "
@@ -257,7 +270,7 @@ def main():
             state["epoch"] += 1
             state["position"] = 0
     save()
-    validate()
+    validate(("live", "whole"))
     log(f"stopped at step {state['step']}, {state['seconds'] / 3600:.0f} audio hours seen")
     if ddp:
         dist.destroy_process_group()
