@@ -55,6 +55,14 @@ def host_memory():
     return f"RAM free {free / 2**30:.1f} GiB, held {held / 2**30:.1f} GiB"
 
 
+def dev_sets(corpus):
+    """All of KazMedSpeech dev, and a fixed sample of 500 recordings from the rest of the dev split."""
+    dev = {"kazmed-dev": [r for r in corpus.rows if r["split"] == "dev" and r["source"] == "kazmed"]}
+    others = [r for r in corpus.rows if r["split"] == "dev" and r["source"] != "kazmed" and r["text"]]
+    dev["ksc2-dev"] = random.Random(0).sample(others, min(500, len(others)))
+    return {name: items for name, items in dev.items() if items}
+
+
 @torch.no_grad()
 def evaluate(model, corpus, rows, logmel, device, max_seconds, mode):
     """Greedy CTC, either chunked as in live use or over whole recordings."""
@@ -153,10 +161,7 @@ def main():
     corpus = Corpus(args.data)
     rows = corpus.training_rows()
     hours = sum(r["seconds"] for r in rows) / 3600
-    dev = {"kazmed-dev": [r for r in corpus.rows if r["split"] == "dev" and r["source"] == "kazmed"]}
-    others = [r for r in corpus.rows if r["split"] == "dev" and r["source"] != "kazmed" and r["text"]]
-    dev["ksc2-dev"] = random.Random(0).sample(others, min(500, len(others)))
-    dev = {name: items for name, items in dev.items() if items}
+    dev = dev_sets(corpus)
 
     rows = rows * args.repeat
     model = Qalta().to(device)

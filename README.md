@@ -38,6 +38,7 @@ KazMedSpeech is medical speech only. A second test domain is needed before any g
 - `scripts/prepare_data.py`: packs the corpora into FLAC shards and trains the BPE tokenizer.
 - `scripts/build_kaggle.py`: builds the Kaggle training script.
 - `scripts/export.py`: exports a checkpoint as a streaming ONNX graph, quantizes it, and reports size and dev WER.
+- `scripts/evaluate.py`: dev WER of a checkpoint, in live chunks and on whole recordings.
 
 ## Data
 
