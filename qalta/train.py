@@ -133,6 +133,9 @@ def main():
     local = int(os.environ.get("LOCAL_RANK", 0))
     torch.cuda.set_device(local)
     device = torch.device("cuda", local)
+    # cuDNN keeps convolution graphs for every new batch shape, about 8 MB of host memory per step and GPU: the run
+    # was killed after ~2,750 steps. Without it memory stays flat, the results match and a step takes about as long.
+    torch.backends.cudnn.enabled = False
     if ddp:
         dist.init_process_group("nccl", timeout=datetime.timedelta(hours=1))
     start = time.time()
