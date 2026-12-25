@@ -6,6 +6,7 @@ and the run may start before the last part has arrived.
 
 import argparse
 import io
+import re
 import time
 import tarfile
 from collections import deque
@@ -101,6 +102,8 @@ def jobs_from_ksc2(folder, texts, limit):
             if not member.isfile():
                 continue
             stem, _, suffix = member.name.rpartition(".")
+            # tv_news dev and test files carry the extension twice: 415465.flac.flac and 415465.txt.txt
+            stem = re.sub(r"\.(flac|wav|txt)$", "", stem)
             if suffix == "txt":
                 texts[stem] = tar.extractfile(member).read().decode("utf-8", "replace")
             elif suffix in ("flac", "wav"):
