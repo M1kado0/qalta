@@ -220,9 +220,9 @@ def main():
             optimizer.zero_grad(set_to_none=True)
             losses.append(loss.item() / max(1, frames))
 
-            if state["step"] % 100 == 0:
+            if state["step"] % 100 == 0:  # up to step 1000 the average is simply the latest snapshot
                 for key, value in model.state_dict().items():
-                    if value.dtype.is_floating_point:
+                    if value.dtype.is_floating_point and state["step"] > 1000:
                         average[key].mul_(0.9).add_(value, alpha=0.1)
                     else:
                         average[key].copy_(value)
@@ -234,10 +234,6 @@ def main():
                     f"scale {scaler.get_scale():g}, skipped {skipped}")
                 skipped = 0
                 window_start, window_seconds, window_wait, losses = time.time(), 0.0, 0.0, []
-            if state["step"] < 100:  # until then the average is only the latest weights
-                for key, value in model.state_dict().items():
-                    average[key].copy_(value)
-
             if state["step"] % 20 == 0:
                 now = time.time()
                 flags = torch.tensor([now - start > args.hours * 3600, now - last_save > 1200,
