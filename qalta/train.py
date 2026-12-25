@@ -146,6 +146,8 @@ def main():
         f"{world} GPU; dev " + ", ".join(f"{k} {len(v)}" for k, v in dev.items()))
     optimizer = ScaledAdam(model.parameters(), lr=args.base_lr, clipping_scale=2.0)
     scheduler = Eden(optimizer, 7500, 3.5, warmup_start=0.1)
+    # no forced growth of the scale (icefall has one): the loss is summed over hundreds of utterances,
+    # and keeping the scale high made every step overflow and be skipped
     scaler = torch.amp.GradScaler("cuda", init_scale=1.0)
     average = {k: v.detach().clone() for k, v in model.state_dict().items()}
     state = {"epoch": 0, "position": 0, "step": 0, "seconds": 0.0, "best": 1e9}
@@ -198,6 +200,7 @@ def main():
                                              persistent_workers=False)
         scheduler.step_epoch(state["epoch"])
         window_start, window_seconds, window_wait, losses = time.time(), 0.0, 0.0, []
+        skipped = 0
         ready = time.time()
         for audio, samples, targets, target_lens, index in loader:
             window_wait += time.time() - ready
@@ -209,16 +212,14 @@ def main():
             window_seconds += batch_seconds * world
             model.set_batch_count(state["seconds"] / 600)
             loss, frames = ctc_loss(net, logmel, audio, samples, targets, target_lens)
+            scale = scaler.get_scale()
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
+            skipped += scaler.get_scale() < scale  # fp16 overflow: the optimizer did not move
             optimizer.zero_grad(set_to_none=True)
             losses.append(loss.item() / max(1, frames))
 
-            # icefall's rule: the fp16 scale starts small and has to be grown by hand
-            scale = scaler.get_scale()
-            if scale < 8.0 or (scale < 32.0 and state["step"] % 400 == 0):
-                scaler.update(scale * 2.0)
             if state["step"] % 100 == 0:
                 for key, value in model.state_dict().items():
                     if value.dtype.is_floating_point:
@@ -229,7 +230,9 @@ def main():
                 elapsed = time.time() - window_start
                 log(f"epoch {state['epoch']} step {state['step']} loss/frame {sum(losses) / len(losses):.3f} "
                     f"lr {optimizer.param_groups[0]['lr']:.4f} audio {state['seconds'] / 3600:.0f} h "
-                    f"speed {window_seconds / elapsed:.0f}x real time, waiting for data {100 * window_wait / elapsed:.0f}%, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB")
+                    f"speed {window_seconds / elapsed:.0f}x real time, waiting for data {100 * window_wait / elapsed:.0f}%, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB, "
+                    f"scale {scaler.get_scale():g}, skipped {skipped}")
+                skipped = 0
                 window_start, window_seconds, window_wait, losses = time.time(), 0.0, 0.0, []
             if state["step"] < 100:  # until then the average is only the latest weights
                 for key, value in model.state_dict().items():
