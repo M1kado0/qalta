@@ -1,4 +1,5 @@
 // Qalta in JavaScript: the features of qalta/features.py, the streaming graph of scripts/export.py, greedy CTC.
+import { unpack } from "./package.js";
 
 export const RATE = 16000;
 const WINDOW = 400, HOP = 160, FFT = 512, MELS = 80;
@@ -151,6 +152,14 @@ export class Recognizer {
     this.frames.splice(0, SHIFT);
     this.chunks++;
   }
+}
+
+/** An ONNX Runtime session for `bytes`: a plain ONNX graph, or a package when the name ends in ".int4". */
+export function session(ort, name, bytes) {
+  const options = { executionProviders: ["wasm"] };
+  if (!name.endsWith(".int4")) return ort.InferenceSession.create(bytes, options);
+  const { graph, weights } = unpack(bytes);
+  return ort.InferenceSession.create(graph, { ...options, externalData: [{ path: "weights", data: weights }] });
 }
 
 /** The exported graph behind the interface the recognizer needs. `ort` is onnxruntime-web. */

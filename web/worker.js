@@ -1,21 +1,21 @@
 // The model, away from the thread that draws the page.
 import * as ort from "./node_modules/onnxruntime-web/dist/ort.wasm.min.mjs";
 
-import { onnxModel, RATE, Recognizer } from "./recognizer.js";
+import { onnxModel, RATE, Recognizer, session } from "./recognizer.js";
 
 ort.env.wasm.numThreads = 1;
 let model, tokens, recognizer, seconds, busy;
 
 async function load() {
   const start = performance.now();
-  const [graph, pieces] = await Promise.all(["model/qalta.int8.onnx", "model/tokens.txt"].map(async (path) => {
+  const [packaged, pieces] = await Promise.all(["model/qalta.int4", "model/tokens.txt"].map(async (path) => {
     const response = await fetch(path);
     if (!response.ok) throw new Error(`${path}: ${response.status}. See web/README.md for how to get the model.`);
     return new Uint8Array(await response.arrayBuffer());
   }));
-  model = onnxModel(ort, await ort.InferenceSession.create(graph, { executionProviders: ["wasm"] }));
+  model = onnxModel(ort, await session(ort, "qalta.int4", packaged));
   tokens = new TextDecoder().decode(pieces).split("\n");
-  return { type: "ready", bytes: graph.length + pieces.length, loadSeconds: (performance.now() - start) / 1000 };
+  return { type: "ready", bytes: packaged.length + pieces.length, loadSeconds: (performance.now() - start) / 1000 };
 }
 
 async function handle(message) {

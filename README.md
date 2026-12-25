@@ -4,7 +4,7 @@
 
 A small Kazakh-first speech recogniser that also handles Russian mixed into Kazakh speech, trained from scratch.
 
-**Status: in progress.** No accuracy result for Qalta yet. A preliminary training run comes first.
+**Status: in progress.** The preliminary training run is still going on, so no accuracy result is reported yet.
 
 ## Goals
 
@@ -17,7 +17,7 @@ These are targets, not results.
 
 ## Model
 
-Causal Zipformer2 (from [icefall](https://github.com/k2-fsa/icefall)) with a CTC head, 13.4M parameters. Training varies the chunk size and includes whole recordings; live mode uses 640 ms chunks and 2.56 s left context. With 4-bit matrices the whole recogniser is 9,963,573 bytes: model 7,750,038, token list 9,432, Silero VAD 2,204,103. The 4-bit file has no loader yet.
+Causal Zipformer2 (from [icefall](https://github.com/k2-fsa/icefall)) with a CTC head, 13.4M parameters. Training varies the chunk size and includes whole recordings; live mode uses 640 ms chunks and 2.56 s left context. With 4-bit matrices the whole recogniser is 9,783,253 bytes: model 7,569,984, token list 9,166, Silero VAD 2,204,103. The matrices are unpacked to 8 bits when the file is loaded.
 
 ## Baselines measured so far
 

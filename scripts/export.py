@@ -8,8 +8,8 @@ The streaming graph is run chunk by chunk and compared with PyTorch in the same 
 import argparse
 import json
 import math
-import struct
 import sys
+import tempfile
 from pathlib import Path
 from typing import List, Tuple
 
@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from qalta.data import Corpus  # noqa: E402
 from qalta.features import FLOOR, LogMel  # noqa: E402
 from qalta.model import STREAM_CHUNK, STREAM_LEFT, Qalta  # noqa: E402  (puts the icefall files on the path)
+from qalta.package import dequantize, pack, quantize, unpack  # noqa: E402
 from qalta.text import wer  # noqa: E402
 from scaling_converter import convert_scaled_to_non_scaled  # noqa: E402
 
@@ -104,45 +105,97 @@ def decode(corpus, logits):
     return corpus.text(path[path != 0].tolist())
 
 
-def quantized_rows(array, matmul_b):
-    """4-bit codes in [-7, 7] with one scale per output channel."""
-    rows = np.moveaxis(array, -1 if matmul_b else 0, 0)
-    shape = rows.shape
-    rows = rows.reshape(shape[0], -1)
-    scale = np.abs(rows).max(1, keepdims=True) / 7 + 1e-12
-    return np.clip(np.round(rows / scale), -7, 7).astype(np.int8), scale.astype(np.float16), shape
-
-
-def int4(fp32_path, package, simulated):
-    """Write the INT4 package (graph, then 4-bit matrices and 16-bit rest) and an ONNX file with the
-    same rounding applied, so that the accuracy of those weights can be measured."""
-    graph, sim = onnx.load(fp32_path), onnx.load(fp32_path)
-    matmul_b = {n.input[1] for n in graph.graph.node if n.op_type == "MatMul"}
-    blobs, matrices, other = [], 0, 0
-    for tensor, copy in zip(graph.graph.initializer, sim.graph.initializer):
+def round_weights(fp32_path, rounded_path):
+    """Write the graph with its weights rounded as the package stores them: large float matrices to 4 bits
+    per value with one scale per channel, the other floats to 16 bits. Returns the 4-bit ones."""
+    model = onnx.load(fp32_path)
+    matmul_b = {n.input[1] for n in model.graph.node if n.op_type == "MatMul"}
+    four_bit = {}
+    for tensor in model.graph.initializer:
         array = numpy_helper.to_array(tensor)
-        if array.dtype == np.float32 and array.ndim >= 2 and array.size > 4096:
-            codes, scale, shape = quantized_rows(array, tensor.name in matmul_b)
-            flat = (codes.reshape(-1) + 8).astype(np.uint8)
-            flat = np.append(flat, 0) if flat.size % 2 else flat
-            blob = (flat[0::2] | (flat[1::2] << 4)).tobytes() + scale.tobytes()
-            restored = (codes.astype(np.float32) * scale.astype(np.float32)).reshape(shape)
-            restored = np.ascontiguousarray(np.moveaxis(restored, 0, -1 if tensor.name in matmul_b else 0))
-            matrices += len(blob)
+        if array.dtype != np.float32:
+            continue
+        if array.ndim >= 2 and array.size > 4096:
+            axis = -1 if tensor.name in matmul_b else 0
+            codes, scale = quantize(array, axis)
+            four_bit[tensor.name] = (codes, scale, axis)
+            array = dequantize(codes, scale, axis)
         else:
-            blob = array.astype(np.float16).tobytes() if array.dtype == np.float32 else array.tobytes()
-            restored = array.astype(np.float16).astype(np.float32) if array.dtype == np.float32 else None
-            other += len(blob)
-        if restored is not None:
-            copy.CopyFrom(numpy_helper.from_array(restored, tensor.name))
-        blobs.append(blob)
-        for field in ("raw_data", "float_data", "int64_data"):
-            tensor.ClearField(field)
-    graph.graph.ClearField("value_info")
-    head = graph.SerializeToString()
-    package.write_bytes(struct.pack("<Q", len(head)) + head + b"".join(blobs))
-    onnx.save(sim, simulated)
-    return {"graph": len(head), "matrices": matrices, "rest": other}
+            array = array.astype(np.float16).astype(np.float32)
+        tensor.CopyFrom(numpy_helper.from_array(array, tensor.name))
+    onnx.save(model, rounded_path)
+    return four_bit
+
+
+def write_package(int8_path, four_bit, package):
+    """Write the INT8 graph of the rounded weights as a package (qalta/package.py) and check that unpacking
+    it gives back every tensor bit for bit. Returns the sizes of its parts."""
+    model = onnx.load(int8_path)
+    graph = model.graph
+    arrays = {t.name: numpy_helper.to_array(t) for t in graph.initializer}
+    w4 = {name for name in four_bit if name + "_quantized" in arrays}
+    scales = {name + "_scale" for name in w4}
+    zeros = {name for name, array in arrays.items() if name.endswith("_zero_point") and not array.any()}
+
+    at, size = {}, 0  # where each tensor outside the graph lives in the weight buffer
+    for name, array in arrays.items():
+        if array.nbytes > 128 or name in scales:
+            at[name], size = size, size + (array.nbytes + 7) // 8 * 8
+
+    tensors = []
+    for name, offset in at.items():
+        base = name.removesuffix("_quantized")
+        if name != base and base in w4:
+            codes, scale, axis = four_bit[base]
+            assert axis == -1 and codes.shape == arrays[name].shape, name
+            tensors.append({"kind": "w4", "codes": codes, "scale": scale, "axis": axis, "at": offset,
+                            "scales_at": at[base + "_scale"]})
+        elif name in four_bit:
+            codes, scale, axis = four_bit[name]
+            tensors.append({"kind": "f4", "codes": codes, "scale": scale, "axis": axis, "at": offset})
+        elif name not in scales and name not in zeros:  # those two need no data of their own
+            array = arrays[name]
+            half = array.dtype == np.float32 and np.array_equal(array.astype(np.float16), array)
+            tensors.append({"kind": "f16" if half else "raw", "values": array, "at": offset})
+
+    for tensor in graph.initializer:
+        if tensor.name in at:
+            for field in ("raw_data", "float_data", "int32_data", "int64_data"):
+                tensor.ClearField(field)
+            tensor.data_location = onnx.TensorProto.EXTERNAL
+            for key, value in (("location", "weights"), ("offset", at[tensor.name]),
+                               ("length", arrays[tensor.name].nbytes)):
+                tensor.external_data.add(key=key, value=str(value))
+    # short names: the graph is a noticeable part of the package
+    kept, names = {v.name for v in (*graph.input, *graph.output)}, {}
+
+    def short(name):
+        return name if not name or name in kept else names.setdefault(name, f"{len(names):x}")
+
+    for node in graph.node:
+        assert not any(a.HasField("g") or len(a.graphs) for a in node.attribute), "subgraphs use outer names"
+        node.name = node.doc_string = ""
+        node.input[:] = [short(n) for n in node.input]
+        node.output[:] = [short(n) for n in node.output]
+    for tensor in graph.initializer:
+        tensor.name = short(tensor.name)
+    del graph.value_info[:]
+    head = model.SerializeToString()
+    package.write_bytes(pack(head, tensors, size))
+
+    unpacked_head, weights = unpack(package.read_bytes())
+    assert unpacked_head == head
+    for name, offset in at.items():
+        assert weights[offset:offset + arrays[name].nbytes] == arrays[name].tobytes(), f"{name} changed"
+    return {"graph": len(head), "weights": package.stat().st_size - len(head)}
+
+
+def unpacked(package, folder):
+    """The graph of a package as a file onnxruntime can load, with its weights next to it."""
+    graph, weights = unpack(package.read_bytes())
+    (folder / "weights").write_bytes(weights)
+    (folder / "model.onnx").write_bytes(graph)
+    return folder / "model.onnx"
 
 
 def score(refs, hyps, mixed):
@@ -185,7 +238,12 @@ def main():
     quantize_dynamic(paths["fp32"], paths["int8"], op_types_to_quantize=["MatMul", "Gemm"],
                      weight_type=QuantType.QInt8)
     package = args.out / "qalta.int4"
-    parts = int4(paths["fp32"], package, paths["int4sim"])
+    four_bit = round_weights(paths["fp32"], paths["int4sim"])
+    with tempfile.TemporaryDirectory() as folder:
+        int8 = Path(folder) / "int8.onnx"
+        quantize_dynamic(paths["int4sim"], int8, op_types_to_quantize=["MatMul", "Gemm"],
+                         weight_type=QuantType.QInt8, per_channel=True)
+        parts = write_package(int8, four_bit, package)
     tokens = args.out / "tokens.txt"
     tokens.write_text("\n".join(corpus.bpe.id_to_piece(i) for i in range(corpus.bpe.get_piece_size())))
 
@@ -196,6 +254,8 @@ def main():
                         "fp32_onnx": paths["fp32"].stat().st_size, "int8_onnx": paths["int8"].stat().st_size},
               "pytorch_chunked": score(refs, [decode(corpus, x) for x in reference], mixed)}
     print(json.dumps(report), flush=True)
+    folder = tempfile.TemporaryDirectory()
+    paths["int4"] = unpacked(package, Path(folder.name))  # what the browser runs
     for name, path in paths.items():
         run = Runner(path)
         logits = [run(f) for f in features]
