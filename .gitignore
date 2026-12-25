@@ -4,3 +4,5 @@ __pycache__/
 /kaggle/
 *.pt
 *.onnx
+node_modules/
+/web/model/
