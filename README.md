@@ -17,7 +17,7 @@ These are targets, not results.
 
 ## Model
 
-Causal Zipformer2 (from [icefall](https://github.com/k2-fsa/icefall)) with a CTC head, 13.4M parameters, 640 ms chunks and 2.56 s left context. An export with random weights and 4-bit matrices is 9,954,153 bytes including Silero VAD, without the vocabulary file. That export has no loader yet.
+Causal Zipformer2 (from [icefall](https://github.com/k2-fsa/icefall)) with a CTC head, 13.4M parameters. Training varies the chunk size and includes whole recordings; live mode uses 640 ms chunks and 2.56 s left context. An export with random weights and 4-bit matrices is 9,954,153 bytes including Silero VAD, without the vocabulary file. That export has no loader yet.
 
 ## Baselines measured so far
 
@@ -35,7 +35,7 @@ KazMedSpeech is medical speech only. A second test domain is needed before any g
 ## Layout
 
 - `qalta/`: model, features, data loading, training. `qalta/zipformer/` is copied from icefall.
-- `scripts/prepare_data.py`: packs the corpora into Opus shards and trains the BPE tokenizer.
+- `scripts/prepare_data.py`: packs the corpora into FLAC shards and trains the BPE tokenizer.
 - `scripts/build_kaggle.py`: builds the Kaggle training script.
 
 ## Data
