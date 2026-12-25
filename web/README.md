@@ -27,4 +27,4 @@ python web/test/fixtures.py --data data/shards --export export
 cd web && node check.mjs ../export/qalta.int4 ../export/tokens.txt ../data/web-check
 ```
 
-With fp32 weights (`--precision fp32`) both give the same text on 30 of 30 dev clips. With the 8-bit arithmetic of the package 21 of 30 match, and the rest differ slightly; the cause is not checked.
+With fp32 weights (`--precision fp32`) both give the same text on 30 of 30 dev clips. With the 8-bit arithmetic of the package, at training step 9940, 368 of all 645 dev clips (`--clips 645`) give exactly the same text and WER is nearly the same: 44.0 in JavaScript, 44.1 in Python. Why the other texts differ is not checked.
