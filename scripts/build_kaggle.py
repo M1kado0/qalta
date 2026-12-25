@@ -12,7 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SCRIPT = '''import base64, importlib.util, io, os, pathlib, subprocess, sys, tarfile, tempfile, time
+SCRIPT = '''import base64, importlib.util, io, os, pathlib, shutil, subprocess, sys, tarfile, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 import torch
 
 for module, package in (("av", "av"), ("sentencepiece", "sentencepiece"), ("soundfile", "soundfile")):
@@ -27,6 +28,17 @@ checkpoints = sorted(inputs.rglob("last.pt"))
 assert checkpoints or not %(continues)s, "the attached kernel output has no last.pt"
 gpus = torch.cuda.device_count()
 assert gpus, "no GPU in this session"
+# the mounted dataset is read over the network, where random reads are some 30x slower than sequential ones
+files = [p for p in data.iterdir() if p.is_file()]
+if shutil.disk_usage("/tmp").free > sum(p.stat().st_size for p in files) + 10e9:
+    local = pathlib.Path(tempfile.mkdtemp())
+    start = time.time()
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda p: shutil.copyfile(p, local / p.name), files))
+    print(f"copied the data to {local} in {(time.time() - start) / 60:.1f} min", flush=True)
+    data = local
+else:
+    print("not enough space in /tmp, reading from the mounted dataset", flush=True)
 command = [sys.executable, "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={gpus}",
            "-m", "qalta.train", "--data", str(data), "--out", "/kaggle/working/run"]
 environment = dict(os.environ, PYTHONWARNINGS="ignore", OMP_NUM_THREADS="1",
