@@ -40,6 +40,21 @@ def spec_augment(features, lens):
     return torch.where(mask, fill[:, None, None], features)
 
 
+def host_memory():
+    """A silent SIGKILL of both ranks leaves no other trace of what ran out, so step lines report it."""
+    def fields(path):
+        try:
+            with open(path) as handle:
+                return {words[0].rstrip(":"): int(words[1]) for words in map(str.split, handle)}
+        except OSError:
+            return {}
+
+    free = fields("/proc/meminfo").get("MemAvailable", 0) * 1024
+    group = fields("/sys/fs/cgroup/memory.stat") or fields("/sys/fs/cgroup/memory/memory.stat")
+    held = group.get("anon", group.get("total_rss", 0))  # memory that cannot be dropped under pressure
+    return f"RAM free {free / 2**30:.1f} GiB, held {held / 2**30:.1f} GiB"
+
+
 @torch.no_grad()
 def evaluate(model, corpus, rows, logmel, device, max_seconds, mode):
     """Greedy CTC, either chunked as in live use or over whole recordings."""
@@ -244,7 +259,7 @@ def main():
                 log(f"epoch {state['epoch']} step {state['step']} loss/frame {sum(losses) / len(losses):.3f} "
                     f"lr {optimizer.param_groups[0]['lr']:.4f} audio {state['seconds'] / 3600:.0f} h "
                     f"speed {window_seconds / elapsed:.0f}x real time, waiting for data {100 * window_wait / elapsed:.0f}%, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB, "
-                    f"scale {scaler.get_scale():g}, skipped {skipped}")
+                    f"scale {scaler.get_scale():g}, skipped {skipped}, {host_memory()}")
                 skipped = 0
                 window_start, window_seconds, window_wait, losses = time.time(), 0.0, 0.0, []
             if state["step"] % 20 == 0:
