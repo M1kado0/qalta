@@ -1,0 +1,11 @@
+# Python 3.12. Direct dependencies for the local pilot evaluation and export.
+# Install a PyTorch build for your platform. Kaggle training used its own image.
+torch==2.16.0
+numpy==2.5.5
+av==19.1.0
+soundfile==0.14.0
+pyarrow==27.0.0
+sentencepiece==0.2.3
+onnx==1.24.0
+onnxruntime==1.32.0
+onnxscript==0.7.2
