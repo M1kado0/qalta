@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qalta: Kazakh speech recognition in your browser</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 42rem; margin: 3rem auto; padding: 0 1rem; }
+  h1 { margin-bottom: 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin: 1.5rem 0; }
+  button { font: inherit; padding: .5rem 1.5rem; cursor: pointer; }
+  button:disabled { cursor: default; }
+  #text { min-height: 8rem; padding: 1rem; border: 1px solid #8886; border-radius: .5rem; font-size: 1.25rem; }
+  #status, #stats { color: #888; font-size: .9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Qalta <span lang="kk">«Қалта»</span></h1>
+  <p>Kazakh speech recognition, including the Russian words people mix in. The model runs on your CPU, in this page:
+    the audio never leaves your device.</p>
+  <p id="status">Loading the model…</p>
+  <div class="controls">
+    <button id="record" disabled>Record</button>
+    <label>or choose an audio file <input id="file" type="file" accept="audio/*,video/*" disabled></label>
+  </div>
+  <div id="text" lang="kk" aria-live="polite"></div>
+  <p id="stats"></p>
+  <p>Pilot v0.1.0. Check the transcript against the recording, especially names and medical terms.</p>
+  <p><a href="https://github.com/M1kado0/qalta">Source code</a> · <a href="https://github.com/M1kado0/qalta/blob/v0.1.0/MODEL_CARD.md">Model details</a> · <a href="https://github.com/M1kado0/qalta/blob/v0.1.0/LICENSE">License</a> · <a href="https://github.com/M1kado0/qalta/blob/v0.1.0/NOTICE">Credits</a> · <a href="ORT-LICENSE.txt">Runtime license</a> · <a href="ThirdPartyNotices.txt">Third-party notices</a></p>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
