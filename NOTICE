@@ -1,0 +1,20 @@
+Qalta v0.1.0
+Copyright 2026 Aldiyar Sagat
+
+Qalta includes a Zipformer implementation from k2-fsa/icefall, commit
+bd32d395254517c309a018aab07fcef529167980. Copyright Xiaomi Corp. and
+contributors. Licensed under Apache-2.0. See qalta/zipformer/NOTICE in the source.
+
+Our product uses ISSAI Kazakh Speech Corpus 2 (https://doi.org/10.48342/m90y-aj02), which is available under a Creative Commons Attribution 4.0 International License.
+
+KazMedSpeech, recorded training split.
+Baisalova, R., Arystanbekov, B., Meiramov, R., Baisalov, A., Varol, H. A. & Chen, H.
+An annotated speech corpus of Kazakh medical dialogue with Kazakh–Russian code-switching.
+https://huggingface.co/datasets/NU-UWaterloo-MedAI/KazMedSpeech
+Creative Commons Attribution 4.0 International License.
+https://creativecommons.org/licenses/by/4.0/
+
+The pilot weights are licensed under Apache-2.0. Training used filtered audio
+and normalized transcripts of the two corpora above. The model package contains
+learned parameters and vocabulary. It includes no corpus recordings.
+The data providers do not endorse this release.
