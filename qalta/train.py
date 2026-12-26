@@ -58,7 +58,8 @@ def host_memory():
 def dev_sets(corpus):
     """All of KazMedSpeech dev, and a fixed sample of 500 recordings from the rest of the dev split."""
     dev = {"kazmed-dev": [r for r in corpus.rows if r["split"] == "dev" and r["source"] == "kazmed"]}
-    others = [r for r in corpus.rows if r["split"] == "dev" and r["source"] != "kazmed" and r["text"]]
+    # Preserve the pilot sample after restoring the missing tv_news evaluation rows.
+    others = [r for r in corpus.rows if r["split"] == "dev" and r["source"] not in ("kazmed", "tv_news") and r["text"]]
     dev["ksc2-dev"] = random.Random(0).sample(others, min(500, len(others)))
     return {name: items for name, items in dev.items() if items}
 
@@ -180,7 +181,7 @@ def main():
     state = {"epoch": 0, "position": 0, "step": 0, "seconds": 0.0, "world": world}
 
     if args.resume:  # a missing file must fail here, not start again from zero
-        saved = torch.load(args.resume, map_location="cpu", weights_only=False)
+        saved = torch.load(args.resume, map_location="cpu", weights_only=True)
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         scheduler.load_state_dict(saved["scheduler"])
@@ -236,12 +237,17 @@ def main():
     stop = False
     model.train()
     while not stop:
-        if args.pack_cap:  # validation keeps batches() and --max-seconds, so its numbers stay comparable
+        # D15: a saved position indexes its original plan. Legacy P2 used A at 800 s.
+        cap = state.get("pack_cap", 0) if state["position"] else args.pack_cap
+        state["pack_cap"] = cap
+        if cap:
             dataset.speeds = draw_speeds(len(rows), 1234 + state["epoch"])
-            plan = packed_batches(rows, dataset.speeds, args.pack_cap, 1234 + state["epoch"])
-            log(f"epoch {state['epoch']}: {len(plan)} batches packed after the speed change, cap {args.pack_cap:g} s")
+            plan = packed_batches(rows, dataset.speeds, cap, 1234 + state["epoch"])
+            log(f"epoch {state['epoch']}: {len(plan)} batches packed after the speed change, cap {cap:g} s")
         else:
+            dataset.speeds = None
             plan = batches(rows, args.max_seconds, 1234 + state["epoch"])
+            log(f"epoch {state['epoch']}: original plan A, cap {args.max_seconds:g} s, position {state['position']}")
         plan = plan[:len(plan) // world * world][rank::world]
         loader = torch.utils.data.DataLoader(dataset, batch_sampler=plan[state["position"]:], collate_fn=collate,
                                              num_workers=args.workers, pin_memory=True,

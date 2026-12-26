@@ -212,7 +212,7 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
-    saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     model = Qalta()
     model.load_state_dict(saved["average"])
     model.eval()

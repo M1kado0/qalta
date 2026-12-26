@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--modes", nargs="+", default=["live", "whole"], choices=["live", "whole"])
     args = parser.parse_args()
     device = torch.device(args.device)
-    saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     model = Qalta()
     model.load_state_dict(saved["average"])
     model.to(device)
